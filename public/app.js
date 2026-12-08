@@ -596,10 +596,14 @@ function probeMediaMeta(file) {
     };
     el.onloadedmetadata = () => {
       const durationSec = Number.isFinite(el.duration) ? el.duration : null;
+      const w = (isVideo && el.videoWidth) || 0;
       const h = (isVideo && el.videoHeight) || 0;
       // Bucket into the resolution tiers xAI actually publishes rates for.
       const resBucket = h && h <= 480 ? "480p" : h && h <= 720 ? "720p" : null;
-      done(durationSec ? { durationSec, resBucket } : null);
+      // Pixel area, which picks p-video-upscale's tier: its sizes are pixel-area
+      // presets, so a portrait clip is the same tier as its landscape twin.
+      const pixels = w * h || null;
+      done(durationSec ? { durationSec, resBucket, pixels } : null);
     };
     el.onerror = () => done(null);
     el.src = url;
@@ -720,6 +724,7 @@ function priceBlurb(model) {
   if (p.type === "upscale_video") {
     return (
       `List price: ${fmtUsd(p.usd["720p"].std)}–${fmtUsd(p.usd["4k"].std)}/s of video by target, double above 30 fps. ` +
+      `A source already larger than the target is not shrunk, and bills at the rate for its own size. ` +
       `The estimate assumes a source at 30 fps or less unless you set the rate.`
     );
   }
@@ -8127,6 +8132,18 @@ function outputSeconds(model, input) {
   return Number.isFinite(secs) && secs > 0 ? secs : null;
 }
 
+// The tier p-video-upscale bills: the target's, or the source's own when that
+// is larger, because the upscaler never shrinks a clip. A size up to 3% over a
+// preset still counts as it, so an encoder-padded 1920×1088 is 1080p; anything
+// larger rounds up to the next preset, and past 4k stays 4k. With no size read
+// off the clip, the target's, as before sizes were read.
+function upscaleTier(p, target, pixels) {
+  if (!pixels || !p.px) return target;
+  const order = Object.keys(p.px);
+  const own = order.find((t) => pixels <= p.px[t] * 1.03) ?? order[order.length - 1];
+  return order.indexOf(own) > order.indexOf(target) ? own : target;
+}
+
 function estimateCost(model, input, outputCount) {
   const p = model.price;
   if (!p || p.type === "variable" || p.type === "cf_neurons" || p.type === "cf_unpriced") return null;
@@ -8197,9 +8214,10 @@ function estimateCost(model, input, outputCount) {
     return out * secs + images * p.refImageUsd[mode] + Math.min(sum(videos), 15) * vidRate + sum(audios) * p.refAudioUsd[mode];
   }
   if (p.type === "upscale_video") {
-    const tier = p.usd[input.target ?? fieldDefault(model, "target")];
+    const target = input.target ?? fieldDefault(model, "target");
     const src = (uploads.video || [])[0];
-    if (!tier || !src || !src.durationSec) return null;
+    if (!p.usd[target] || !src || !src.durationSec) return null;
+    const tier = p.usd[upscaleTier(p, target, src.pixels)];
     return Math.ceil(src.durationSec) * (Number(input.fps) > 30 ? tier.high : tier.std);
   }
   if (p.type === "per_second_mode") {
