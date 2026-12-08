@@ -23,7 +23,10 @@
 //                 that differs from `default`; the shown value is then sent
 //                 on every request (e.g. Turbo shown off where it defaults on)
 //   hidden        never shown; the default is what is sent, whenever it differs
-//                 from `apiDefault` (Turbo and the moderation filter: off)
+//                 from `apiDefault` (Turbo off where it defaults on)
+//   alwaysSend    hidden only: the default is sent on every request, even where
+//                 it equals `apiDefault` — the moderation filters, so a change
+//                 to Pruna's defaults cannot turn one back on
 //
 // Optional fields render with an override toggle so you only send the
 // parameters you actually change; everything else uses Pruna's default.
@@ -70,24 +73,42 @@ const SEED = {
   defaultLabel: "random",
 };
 
-// Content moderation filter. The API param disables the safety checker, so we
-// present it inverted: filter "On" == param false.
-// `default` is what the app shows and will send; `apiDefault` is what the
-// provider does when the field is omitted. They are not always the same: we
-// want the filter off, but most models only disable it when explicitly told
-// to. buildInput() sends any value that differs from apiDefault, so a
-// mismatch here is what makes the shown default actually take effect rather
-// than just being a label.
+// Content moderation. Pruna gives each model one safety setting, under one of
+// three names, plus `enable_copyright_filter` on some; every one is sent off
+// on every request, whatever Pruna's default (alwaysSend). The filter is never
+// shown. Which name a model takes is the one its spec 0.6.0 entry and model
+// page document (read 2026-12-08). The live API also accepts names a model
+// does not document — disable_safety_checker and enable_copyright_filter pass
+// validation on every model — so passing validation only proves a name is not
+// refused, not that it does anything, and the documented one is what is sent.
+// Some categories (CSAM, non-consensual intimate imagery) are always enforced
+// and no setting lifts them.
+//
+// The older models' switch disables the checker, so true is "filter off".
+// `apiDefault` records Pruna's own default: false on most, true on the
+// p-video family's `disable_safety_filter`.
 function moderationFilter(name = "disable_safety_checker", apiDefault = false) {
-  return { name, label: "Content moderation filter", type: "bool", default: true, apiDefault, invert: true, hidden: true };
+  return { name, label: "Content moderation filter", type: "bool", default: true, apiDefault, invert: true, hidden: true, alwaysSend: true };
 }
 
 // The newer models name the switch the other way round: `enable_safety_filter`,
-// true meaning the filter runs. Same intent as above — the filter off — so
-// false is sent wherever the provider would otherwise turn it on.
-function safetyFilterOff(apiDefault) {
-  return { name: "enable_safety_filter", label: "Content moderation filter", type: "bool", default: false, apiDefault, hidden: true };
+// true meaning the filter runs. Same intent — off — so false is sent. Pruna
+// defaults it off everywhere but p-video-2-pro-replace.
+function safetyFilterOff(apiDefault = false) {
+  return { name: "enable_safety_filter", label: "Content moderation filter", type: "bool", default: false, apiDefault, hidden: true, alwaysSend: true };
 }
+
+// Rejects prompts and inputs showing a copyrighted character, a logo or a real
+// person's likeness. Off by Pruna's default on every model that documents it.
+const COPYRIGHT_FILTER_OFF = {
+  name: "enable_copyright_filter",
+  label: "Copyright filter",
+  type: "bool",
+  default: false,
+  apiDefault: false,
+  hidden: true,
+  alwaysSend: true,
+};
 
 // Gemini TTS voices, spelled as the p-video-2-pro-avatar schema's enum spells
 // them: the (Female)/(Male) suffix is part of each value.
@@ -313,7 +334,9 @@ export const MODELS = [
       },
       { name: "image", label: "Starting image (optional)", type: "image" },
       { name: "strength", label: "How much to change it", type: "number", default: 0.9, min: 0, max: 1, step: 0.05 },
-      OUTPUT_FORMAT,
+      // Pruna defaults to WebP (spec 0.6.0 and the model page, read
+      // 2026-12-08), so the JPG shown has to be sent.
+      { ...OUTPUT_FORMAT, apiDefault: "webp" },
       OUTPUT_QUALITY,
       SEED,
       moderationFilter(),
@@ -357,6 +380,8 @@ export const MODELS = [
       OUTPUT_FORMAT,
       OUTPUT_QUALITY,
       SEED,
+      safetyFilterOff(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -422,6 +447,7 @@ export const MODELS = [
       { name: "prompt_upsampling", label: "Auto-improve prompt", type: "bool", default: false },
       SEED,
       moderationFilter(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   // p-image-pro is documented (prompt, aspect_ratio, width, height, seed,
@@ -519,16 +545,22 @@ export const MODELS = [
     blurb: "Ideogram-style generation with an adjustable thinking effort dial.",
     fields: [
       { name: "prompt", label: "Prompt", type: "textarea", required: true },
+      // Pruna defaults to high thinking at 1K (spec 0.6.0 and the model page,
+      // read 2026-12-08); `apiDefault` makes the medium and 2K shown here the
+      // values actually sent, where nothing was sent before and the run used
+      // Pruna's.
       {
         name: "thinking",
         label: "Thinking effort",
         type: "enum",
         default: "medium",
+        apiDefault: "high",
         options: [
           { value: "very low", label: "Very low" },
           { value: "low", label: "Low" },
           { value: "medium", label: "Medium" },
           { value: "high", label: "High" },
+          { value: "very high", label: "Very high" },
         ],
       },
       {
@@ -536,6 +568,7 @@ export const MODELS = [
         label: "Resolution budget",
         type: "enum",
         default: "2K",
+        apiDefault: "1K",
         options: [
           { value: "1K", label: "1K" },
           { value: "2K", label: "2K" },
@@ -554,6 +587,8 @@ export const MODELS = [
       SEED,
       OUTPUT_FORMAT,
       OUTPUT_QUALITY,
+      safetyFilterOff(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
 
@@ -588,6 +623,8 @@ export const MODELS = [
       OUTPUT_FORMAT,
       { ...OUTPUT_QUALITY, min: 1 },
       SEED,
+      // Its one documented moderation setting.
+      COPYRIGHT_FILTER_OFF,
     ],
   },
 
@@ -613,6 +650,7 @@ export const MODELS = [
       },
       SEED,
       moderationFilter(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -772,8 +810,11 @@ export const MODELS = [
       { name: "enhance_details", label: "Enhance fine details", type: "bool", default: false },
       { name: "enhance_realism", label: "Enhance realism", type: "bool", default: false },
       OUTPUT_FORMAT,
-      { ...OUTPUT_QUALITY, default: 100 },
+      // Pruna's default is 80 (spec 0.6.0 and the model page, read
+      // 2026-12-08), so the 100 shown has to be sent.
+      { ...OUTPUT_QUALITY, default: 100, apiDefault: 80 },
       moderationFilter(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
 
@@ -809,8 +850,10 @@ export const MODELS = [
           { value: "3:4", label: "3:4" },
         ],
       },
-      OUTPUT_FORMAT,
-      { ...{ ...OUTPUT_QUALITY, default: 100 }, default: 100 },
+      // Pruna defaults to WebP at 95 (spec 0.6.0 and the model page, read
+      // 2026-12-08), so the JPG at 100 shown has to be sent.
+      { ...OUTPUT_FORMAT, apiDefault: "webp" },
+      { ...OUTPUT_QUALITY, default: 100, apiDefault: 95 },
       SEED,
       moderationFilter(),
     ],
@@ -973,10 +1016,13 @@ export const MODELS = [
         disabledNote: "using the start image's aspect ratio",
       },
       { name: "draft", label: "Draft mode (faster preview)", type: "bool", default: false },
-      { name: "prompt_upsampling", label: "Auto-improve prompt", type: "bool", default: false },
+      // Pruna upsamples unless told not to (spec 0.6.0 and the model page,
+      // read 2026-12-08), so the off shown has to be sent.
+      { name: "prompt_upsampling", label: "Auto-improve prompt", type: "bool", default: false, apiDefault: true },
       { name: "save_audio", label: "Save With Audio", type: "bool", default: true },
       SEED,
       moderationFilter("disable_safety_filter", true),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1006,7 +1052,11 @@ export const MODELS = [
       { name: "prompt_upsampling", label: "Auto-improve prompt", type: "bool", default: true },
       { name: "draft", label: "Draft mode (faster preview)", type: "bool", default: false },
       { name: "save_audio", label: "Save With Audio", type: "bool", default: true },
-      SEED,
+      // The one model that refuses -1 ("expected -1 to be greater than 0";
+      // 0 accepted, checked live 2026-12-08). Left blank, the seed is random.
+      { ...SEED, min: 0 },
+      safetyFilterOff(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1062,6 +1112,7 @@ export const MODELS = [
       { name: "save_audio", label: "Save With Audio", type: "bool", default: true },
       SEED,
       moderationFilter("disable_safety_filter", true),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1109,6 +1160,8 @@ export const MODELS = [
         disabledNote: "using the reference image's aspect ratio",
       },
       SEED,
+      safetyFilterOff(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1180,6 +1233,8 @@ export const MODELS = [
         ],
       },
       SEED,
+      safetyFilterOff(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1238,6 +1293,7 @@ export const MODELS = [
       { name: "ignore_audio", label: "Ignore source audio", type: "bool", default: false },
       SEED,
       moderationFilter(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1273,6 +1329,7 @@ export const MODELS = [
       { name: "ignore_audio", label: "Ignore source audio", type: "bool", default: false },
       SEED,
       moderationFilter(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1306,6 +1363,7 @@ export const MODELS = [
       SEED,
       // The one model documented with its filter on by default.
       safetyFilterOff(true),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1342,6 +1400,7 @@ export const MODELS = [
       { name: "disable_prompt_upsampling", label: "Auto-improve prompt", type: "bool", default: false, invert: true },
       SEED,
       moderationFilter("disable_safety_filter", true),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1384,6 +1443,8 @@ export const MODELS = [
         help: "4k is limited to 125 s of audio.",
       },
       SEED,
+      safetyFilterOff(),
+      COPYRIGHT_FILTER_OFF,
     ],
   },
   {
@@ -1426,9 +1487,36 @@ export const MODELS = [
         help: "Above 30 the price doubles. A higher rate than the source is interpolated.",
       },
       { name: "turbo", label: "Turbo", type: "bool", default: false, hidden: true },
-      // enable_safety_filter and enable_copyright_filter both default off (spec
-      // 0.6.0 and the model page, read 2026-12-08), so neither is listed and
-      // nothing is sent for them.
+      safetyFilterOff(),
+      COPYRIGHT_FILTER_OFF,
+    ],
+  },
+  {
+    id: "p-video-2-pro-lipsync",
+    label: "P-Video-2-Pro-Lipsync",
+    group: "Video",
+    kind: "video",
+    blurb: "Re-render the mouth of the person in a video to match new speech, for dubbing and voice-overs. 24 fps, up to 60 s.",
+    fields: [
+      {
+        name: "video",
+        label: "Video of the speaker",
+        type: "image",
+        accept: "video/*",
+        required: true,
+        help: "Face visible, up to 200 MB. Kept at its own size up to 1080p (1920 px on the long side); larger is scaled down. A video with no face found fails and is not billed.",
+      },
+      {
+        name: "audio",
+        label: "New speech",
+        type: "image",
+        accept: "audio/*",
+        required: true,
+        help: "The result is as long as the shorter of the video and the speech, up to 60 s.",
+      },
+      SEED,
+      // Its one moderation setting; it documents no copyright filter.
+      safetyFilterOff(),
     ],
   },
   {
@@ -1853,6 +1941,10 @@ const PRICING = {
     },
     px: { "720p": 1280 * 720, "1080p": 1920 * 1080, "2k": 2560 * 1440, "4k": 3840 * 2160 },
   },
+  // One rate at every resolution. The result is as long as the shorter of the
+  // video and the speech, up to 60 s; part seconds round up, minimum 1 s
+  // (model page, read 2026-12-08). Both clips' probed lengths are needed.
+  "p-video-2-pro-lipsync": { type: "per_second_shorter", usd: 0.025, maxSeconds: 60 },
   // One rate at every resolution — the model exposes no resolution setting.
   "p-video-infiniteworlds": { type: "per_second_flat", usd: 0.01 },
   // Per second of *output* video, with a single draft discount and no
@@ -1880,6 +1972,7 @@ const PRICING = {
       low: { "1K": 0.0075, "2K": 0.015 },
       medium: { "1K": 0.01, "2K": 0.02 },
       high: { "1K": 0.015, "2K": 0.03 },
+      "very high": { "1K": 0.033, "2K": 0.066 },
     },
   },
   "p-image-try-on": { type: "variable" },
