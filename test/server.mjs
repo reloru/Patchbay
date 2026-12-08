@@ -80,6 +80,11 @@ let statusFails = 0;
 // Set by the test through /__statusshape: "moved" puts a finished job's output
 // somewhere other than generation_url, "none" leaves it out altogether.
 let statusShape = "";
+// Set by the test through /__statusbody: whole status replies, answered in
+// order with HTTP 200 (as Pruna's status check answers a finished job) before
+// polls go back to succeeding. Stands in for Pruna's failure bodies — a
+// moderation block, moderation unavailable — which no other stub produces.
+const statusBodies = [];
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==",
   "base64"
@@ -168,6 +173,7 @@ const server = createServer(async (req, res) => {
       statusFails--;
       return json(res, { error: "upstream unavailable" }, 503);
     }
+    if (statusBodies.length) return json(res, statusBodies.shift());
     const id = url.searchParams.get("id") || "";
     if (slowJob || slowIds.has(id)) return json(res, { status: "processing" });
     // A video model's job has to deliver something the app will treat as video,
@@ -312,6 +318,12 @@ const server = createServer(async (req, res) => {
   if (path === "/__statusfail") {
     statusFails = Number(url.searchParams.get("n")) || 0;
     return json(res, { statusFails });
+  }
+  if (path === "/__statusbody") {
+    const b = url.searchParams.get("b");
+    if (b) statusBodies.push(JSON.parse(b));
+    else statusBodies.length = 0;
+    return json(res, { queued: statusBodies.length });
   }
   if (path === "/__statushang") {
     statusHangs = Number(url.searchParams.get("n")) || 0;

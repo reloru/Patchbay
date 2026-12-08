@@ -710,6 +710,66 @@ test("the new video models are in the catalogue the Worker allows", async () => 
   }
 });
 
+// Each model's documented moderation settings: spec 0.6.0 and the model pages,
+// read 2026-12-08. Models missing here document none, or are not in the spec.
+const DOCUMENTED_FILTERS = {
+  "flux-2-klein-4b": ["disable_safety_checker"],
+  "qwen-image": ["disable_safety_checker"],
+  "qwen-image-fast": ["disable_safety_checker"],
+  "z-image-turbo": ["enable_safety_filter", "enable_copyright_filter"],
+  "z-image-turbo-lora": [],
+  "p-image": ["disable_safety_checker", "enable_copyright_filter"],
+  "p-image-lora": ["disable_safety_checker"],
+  "p-image-ideogram": ["enable_safety_filter", "enable_copyright_filter"],
+  "wan-image-small": ["enable_copyright_filter"],
+  "p-image-edit": ["disable_safety_checker", "enable_copyright_filter"],
+  "p-image-edit-lora": ["disable_safety_checker"],
+  "p-image-try-on": [],
+  "p-image-upscale": ["disable_safety_checker", "enable_copyright_filter"],
+  "qwen-image-edit-plus": ["disable_safety_checker"],
+  "wan-t2v": ["disable_safety_checker"],
+  "wan-i2v": ["disable_safety_checker"],
+  "p-video": ["disable_safety_filter", "enable_copyright_filter"],
+  "p-video-edit": ["enable_safety_filter", "enable_copyright_filter"],
+  "p-video-2": ["disable_safety_filter", "enable_copyright_filter"],
+  "p-video-2-pro": ["enable_safety_filter", "enable_copyright_filter"],
+  "p-video-2-pro-reference": ["enable_safety_filter", "enable_copyright_filter"],
+  "p-video-animate": ["disable_safety_checker", "enable_copyright_filter"],
+  "p-video-replace": ["disable_safety_checker", "enable_copyright_filter"],
+  "p-video-2-pro-replace": ["enable_safety_filter", "enable_copyright_filter"],
+  "p-video-avatar": ["disable_safety_filter", "enable_copyright_filter"],
+  "p-video-2-pro-avatar": ["enable_safety_filter", "enable_copyright_filter"],
+  "p-video-upscale": ["enable_safety_filter", "enable_copyright_filter"],
+  "p-video-2-pro-lipsync": ["enable_safety_filter"],
+  vace: [],
+};
+const FILTER_OFF = { disable_safety_checker: true, disable_safety_filter: true, enable_safety_filter: false, enable_copyright_filter: false };
+
+test("every model sends each documented moderation setting off on every request, and no other", async () => {
+  const { MODELS } = await import("../src/models.js");
+  for (const [id, names] of Object.entries(DOCUMENTED_FILTERS)) {
+    const m = MODELS.find((x) => x.id === id);
+    assert.ok(m, id);
+    for (const name of names) {
+      const f = m.fields.find((x) => x.name === name);
+      assert.ok(f, `${id} has ${name}`);
+      assert.equal(f.hidden, true, `${id} ${name} hidden`);
+      assert.equal(f.alwaysSend, true, `${id} ${name} sent even where it is Pruna's default`);
+      assert.equal(f.default, FILTER_OFF[name], `${id} ${name} off`);
+    }
+    const extra = m.fields.filter((f) => f.name in FILTER_OFF && !names.includes(f.name)).map((f) => f.name);
+    assert.deepEqual(extra, [], `${id} sends nothing it does not document`);
+  }
+});
+
+test("p-video-2-pro-lipsync is in the catalogue the Worker allows, priced per second of the shorter clip", async () => {
+  const res = await call("/api/config");
+  const m = (await res.json()).models.find((x) => x.id === "p-video-2-pro-lipsync");
+  assert.ok(m);
+  assert.deepEqual(m.fields.filter((f) => f.required).map((f) => f.name), ["video", "audio"]);
+  assert.deepEqual(m.price, { type: "per_second_shorter", usd: 0.025, maxSeconds: 60 });
+});
+
 test("p-video-2-pro-replace's filter is the only one that defaults on, so the catalogue sends it off", async () => {
   const { MODELS } = await import("../src/models.js");
   const f = MODELS.find((m) => m.id === "p-video-2-pro-replace").fields.find((x) => x.name === "enable_safety_filter");

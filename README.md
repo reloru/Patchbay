@@ -3,12 +3,12 @@
 </p>
 
 Patchbay is a web front end for image and video generation and editing. It puts
-55 models from three providers behind one interface and runs entirely on
+56 models from three providers behind one interface and runs entirely on
 Cloudflare Workers — no server to maintain, no build step, no framework.
 
 | Provider | Models | Credentials |
 |----------|--------|-------------|
-| [Pruna AI](https://docs.api.pruna.ai/) | 37 | `PRUNA_API_KEY` |
+| [Pruna AI](https://docs.api.pruna.ai/) | 38 | `PRUNA_API_KEY` |
 | [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/) | 13 | none |
 | [xAI (Grok)](https://docs.x.ai/) | 5 | `XAI_API_KEY` |
 
@@ -47,11 +47,24 @@ under the same name.
 a row (free text and files take the full width). A changed one names its
 default beside it. There is no per-setting reset: *Start over*, beside the
 model, puts every setting back and clears the inputs and the prompt. Turbo (every fast-mode switch,
-whatever the provider calls it) and the content moderation filter are not
-shown at all: both are always off, and off is sent explicitly wherever a
-provider would otherwise turn one on. A
-parameter is sent only when it differs from the provider's default, so what you
-see is what the provider would do anyway. Optional *files* — start and end
+whatever the provider calls it) and the content moderation filters are not
+shown at all: both are always off. Turbo's off is sent wherever a provider
+would otherwise turn it on. Each Pruna model's documented moderation setting —
+`disable_safety_checker`, `disable_safety_filter` or `enable_safety_filter`,
+whichever its page names, plus `enable_copyright_filter` where it has one — is
+sent off on every request, even where off is Pruna's default, so a default
+changed on Pruna's side cannot turn a filter back on. Some categories (child
+sexual abuse material, non-consensual intimate imagery) are always enforced and
+no setting lifts them. Any other parameter is sent only when it differs from the
+provider's default, so what you see is what the provider would do anyway.
+
+**Blocked and failed runs.** Pruna reports why a run failed: a block by content
+moderation names its categories (such as `copyright_detected`) and whether a
+setting could lift it; a block by the model's own safety check, a failure caused
+by the input, and a cancel each say so. A run that failed because Pruna's
+moderation was unavailable did not run, and is sent again after 5 s and then
+15 s before the failure is reported. Nothing else is resent: Pruna says a blocked
+request fails the same way again. Optional *files* — start and end
 frames, audio tracks, reference images, a pose — are not settings: they sit
 with the required inputs, marked optional, where they cannot be missed.
 
@@ -490,13 +503,13 @@ poll around.
 
 ## Models
 
-### Pruna (37)
+### Pruna (38)
 
 | Group | Models |
 |-------|--------|
 | Image editing | `p-image-edit`, `p-image-edit-lora`, `p-image-edit-text-aware`, `p-image-rmbg`, `p-image-try-on`, `p-try-on-glasses`, `p-image-upscale`, `qwen-image-edit-plus` |
 | Image generation | `flux-dev`, `flux-dev-lora`, `flux-2-klein-4b`, `qwen-image`, `qwen-image-fast`, `z-image-turbo`, `z-image-turbo-lora`, `z-image-turbo-small`, `p-image`, `p-image-lora`, `p-image-ideogram`, `wan-image-small` |
-| Video | `wan-t2v`, `wan-i2v`, `p-video`, `p-video-edit`, `p-video-2`, `p-video-2-pro`, `p-video-2-pro-reference`, `p-video-infiniteworlds`, `p-video-animate`, `p-video-replace`, `p-video-2-pro-replace`, `p-video-avatar`, `p-video-2-pro-avatar`, `p-video-upscale`, `vace` |
+| Video | `wan-t2v`, `wan-i2v`, `p-video`, `p-video-edit`, `p-video-2`, `p-video-2-pro`, `p-video-2-pro-reference`, `p-video-infiniteworlds`, `p-video-animate`, `p-video-replace`, `p-video-2-pro-replace`, `p-video-avatar`, `p-video-2-pro-avatar`, `p-video-2-pro-lipsync`, `p-video-upscale`, `vace` |
 | LoRA training | `p-image-trainer`, `p-image-edit-trainer` |
 
 `p-video-edit` rewrites an existing clip from a text prompt, with up to 4
@@ -511,6 +524,12 @@ from the prompt. Nothing can be estimated in that case, and no estimate is shown
 rather than a guessed one. Where audio is attached to `p-video`, `p-video-2` or
 `p-video-infiniteworlds`, the track sets the length and therefore the bill, so
 the browser reads its duration and prices from that instead of the Length box.
+
+`p-video-2-pro-lipsync` re-renders the mouth of the person in a video to match
+new speech, for dubbing. It takes a video with the face visible (up to 200 MB)
+and the speech; the result is 24 fps, keeps the video's size up to 1080p, and
+runs as long as the shorter of the two, up to 60 s. It is $0.025 per second of
+that at any size, so the estimate waits until both clips' lengths are read.
 
 Three newer models in the `p-video-2-pro` family each offer 480p and 768p
 generated, and 1080p, 2k and 4k as the 768p video upscaled. They name their

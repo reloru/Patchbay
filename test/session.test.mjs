@@ -1329,7 +1329,11 @@ console.log(`engine: ${ENGINE_NAME} ${browser.version()}`);
     }
   }
   check(`all ${ids.length} models render with sane undo state`, broken.length === 0, broken.join("; "));
-  check("the promptless models are the six expected", promptless.length === 6, promptless.join(","));
+  check(
+    "the promptless models are the seven expected",
+    promptless.join(",") === "p-image-rmbg,p-try-on-glasses,p-image-upscale,p-image-trainer,p-image-edit-trainer,p-video-upscale,p-video-2-pro-lipsync",
+    promptless.join(",")
+  );
   await page.close();
   await context.close();
 }
@@ -1643,6 +1647,108 @@ console.log(`engine: ${ENGINE_NAME} ${browser.version()}`);
   );
   check("and the job is not kept to be asked about again", (await page.evaluate(() => localStorage.getItem("patchbay_jobs"))) === null);
   await page.request.get(BASE + "__statusshape?v=");
+  await page.close();
+  await context.close();
+}
+
+// ── Moderation: what is sent, and Pruna's failure bodies ──────────────────
+// Every documented moderation setting goes out off on every request. Pruna's
+// failure bodies (quickstart, read 2026-12-08) carry `moderation` on a block
+// and `status_code` saying what kind of failure it was; the ones here are its
+// documented shapes, played back through the status check.
+{
+  const context = await browser.newContext();
+  const page = await open(context);
+  const sent = {};
+  for (const id of ["p-image-edit", "p-video-2-pro", "p-video", "p-image-ideogram", "p-video-2-pro-lipsync", "qwen-image-edit-plus", "wan-t2v"]) {
+    await page.selectOption("#model-select", id);
+    sent[id] = await page.evaluate(() => buildInput().input);
+  }
+  const s = (id) => JSON.stringify(sent[id]);
+  check("p-image-edit sends its checker off and the copyright filter off", sent["p-image-edit"].disable_safety_checker === true && sent["p-image-edit"].enable_copyright_filter === false, s("p-image-edit"));
+  check("p-video-2-pro sends enable_safety_filter and the copyright filter off", sent["p-video-2-pro"].enable_safety_filter === false && sent["p-video-2-pro"].enable_copyright_filter === false, s("p-video-2-pro"));
+  check("p-video sends disable_safety_filter true even though it is Pruna's default", sent["p-video"].disable_safety_filter === true && sent["p-video"].enable_copyright_filter === false, s("p-video"));
+  check("p-video sends the auto-improve off it shows, where Pruna defaults it on", sent["p-video"].prompt_upsampling === false, s("p-video"));
+  check("p-image-ideogram sends the medium thinking and 2K it shows", sent["p-image-ideogram"].thinking === "medium" && sent["p-image-ideogram"].image_size === "2K" && sent["p-image-ideogram"].enable_safety_filter === false, s("p-image-ideogram"));
+  check("p-video-2-pro-lipsync sends its filter off and no copyright filter it does not document", sent["p-video-2-pro-lipsync"].enable_safety_filter === false && !("enable_copyright_filter" in sent["p-video-2-pro-lipsync"]), s("p-video-2-pro-lipsync"));
+  check("qwen-image-edit-plus sends the JPG at 100 it shows", sent["qwen-image-edit-plus"].output_format === "jpg" && sent["qwen-image-edit-plus"].output_quality === 100, s("qwen-image-edit-plus"));
+  check("wan-t2v sends its checker off and nothing undocumented", sent["wan-t2v"].disable_safety_checker === true && !("enable_copyright_filter" in sent["wan-t2v"]), s("wan-t2v"));
+
+  const copyrightBlock = {
+    status: "failed",
+    message: "Prediction failed",
+    error: "Prediction failed: Content moderation: Blocked by the safety filter (copyright_detected). You can disable it through the API with enable_copyright_filter=false.",
+    status_code: 422,
+    moderation: {
+      blocked: true,
+      phase: "input",
+      categories: ["copyright_detected"],
+      reason: "Blocked by content policy (copyright_detected).",
+      can_disable: true,
+      message: "Blocked by the safety filter (copyright_detected). You can disable it through the API with enable_copyright_filter=false.",
+    },
+  };
+  const moderationDown = { status: "failed", message: "Prediction failed", error: "Content moderation is unavailable.", moderation: null, status_code: 503 };
+  const texts = await page.evaluate(
+    ({ copyrightBlock, moderationDown }) => {
+      const t = (body, http = 200) => failureText(body, http, "Generation failed.");
+      return {
+        copyright: t(copyrightBlock),
+        enforced: t({ status: "failed", message: "Prediction failed", error: "Blocked.", status_code: 422, moderation: { blocked: true, phase: "input", categories: ["sexual/minors"], can_disable: false, message: "Blocked (sexual/minors)." } }),
+        own: t({ status: "failed", message: "Prediction failed", error: "The content policy blocked this request.", moderation: null, status_code: 422 }),
+        down: t(moderationDown),
+        canceled: t({ status: "canceled", message: "Prediction canceled", moderation: null, status_code: 499 }),
+        input: t({ status: "failed", message: "Prediction failed", error: "Number of samples, -5, must be non-negative.", moderation: null, status_code: 400 }),
+        other: t({ status: "failed", message: "Prediction failed", error: "CUDA out of memory", moderation: null, status_code: 500 }),
+        validation: t({ message: "property input validation failed: additional properties forbidden, found zz_probe" }, 400),
+        createBlock: t({ status: "failed", message: "Prediction failed", error: "Blocked.", moderation: { blocked: true, categories: ["violence"], can_disable: true, message: "Blocked by the safety filter (violence)." } }, 422),
+      };
+    },
+    { copyrightBlock, moderationDown }
+  );
+  const j = (k) => JSON.stringify(texts[k]);
+  check("a moderation block names its categories and where it was found", texts.copyright.text.startsWith("Blocked by Pruna's content moderation (copyright_detected), checking the prompt and inputs.") && !texts.copyright.retry, j("copyright"));
+  check("and keeps Pruna's own words", texts.copyright.text.includes("enable_copyright_filter=false"), j("copyright"));
+  check("an always-enforced category says no setting lifts it", texts.enforced.text.includes("always enforced, so no setting lifts it") && !texts.enforced.retry, j("enforced"));
+  check("a block by the model's own check, with moderation null, says so", texts.own.text.startsWith("Blocked by the model's own safety check.") && texts.own.text.includes("content policy blocked"), j("own"));
+  check("moderation unavailable is marked to send again", texts.down.retry === true && texts.down.text.includes("unavailable, so nothing ran"), j("down"));
+  check("a cancel says it was canceled on Pruna's side", texts.canceled.text.startsWith("Canceled on Pruna's side.") && !texts.canceled.retry, j("canceled"));
+  check("a failure caused by the input says so, with Pruna's reason", texts.input.text.startsWith("Pruna refused the input.") && texts.input.text.includes("non-negative") && !texts.input.retry, j("input"));
+  check("any other failure reads as before", texts.other.text.includes("CUDA out of memory") && !texts.other.text.startsWith("Blocked") && !texts.other.retry, j("other"));
+  check("a validation refusal reads exactly as before", texts.validation.text === "property input validation failed: additional properties forbidden, found zz_probe", j("validation"));
+  check("a block refused at create, with no status_code, is still read as a block", texts.createBlock.text.startsWith("Blocked by Pruna's content moderation (violence)."), j("createBlock"));
+
+  // Played back through the status check: a block ends the run, unsent again.
+  const jobCount = async () => (await (await page.request.get(BASE + "__jobs")).json()).jobCount;
+  await page.selectOption("#model-select", "p-image");
+  await page.waitForTimeout(200);
+  await page.request.get(BASE + "__statusbody?b=" + encodeURIComponent(JSON.stringify(copyrightBlock)));
+  await page.fill(promptSel, "a famous cartoon mouse");
+  await page.waitForTimeout(700);
+  let before = await jobCount();
+  await page.locator("#generate-btn").click();
+  await page.waitForSelector("#status.err", { timeout: 20000 });
+  const blocked = await page.locator("#status").textContent();
+  check("a block from the status check ends the run with its categories", blocked.includes("Blocked by Pruna's content moderation (copyright_detected)"), blocked);
+  check("and is not sent again", (await jobCount()) === before + 1);
+
+  // Moderation unavailable: nothing ran, so the run is sent again and finishes.
+  await page.request.get(BASE + "__statusbody?b=" + encodeURIComponent(JSON.stringify(moderationDown)));
+  await page.fill(promptSel, "while moderation is down");
+  await page.waitForTimeout(700);
+  before = await jobCount();
+  const seen = [];
+  await page.locator("#generate-btn").click();
+  const until = Date.now() + 25000;
+  while (Date.now() < until) {
+    seen.push((await page.locator("#status").textContent()).trim());
+    if (await page.locator("#status.ok, #status.err").count()) break;
+    await page.waitForTimeout(300);
+  }
+  check("a run that failed because moderation was down is sent again and finishes", (await page.locator("#status.ok").count()) === 1 && (await page.locator("#result .result-run img").count()) >= 1, JSON.stringify(seen.slice(-3)));
+  check("the wait says why", seen.some((t) => t.toLowerCase().includes("content moderation unavailable, sending again")), JSON.stringify(seen));
+  check("as a second job on the provider", (await jobCount()) === before + 2, String((await jobCount()) - before));
+  await page.request.get(BASE + "__statusbody");
   await page.close();
   await context.close();
 }
@@ -3128,6 +3234,30 @@ console.log(`engine: ${ENGINE_NAME} ${browser.version()}`);
   check("a 4K source asked for 720p bills at 4k, doubled above 30 fps", near(upscale.uhd60, 11 * 0.16), String(upscale.uhd60));
   check("a size between two presets bills at the higher", near(upscale.between, 11 * 0.02), String(upscale.between));
   check("past 4k bills as 4k", near(upscale.past4k, 11 * 0.08), String(upscale.past4k));
+
+  await page.selectOption("#model-select", "p-video-2-pro-lipsync");
+  const lipsync = await page.evaluate(() => {
+    const at = (v, a) => {
+      uploads.video = v == null ? [] : [{ url: "https://api.pruna.ai/v1/files/v", durationSec: v }];
+      uploads.audio = a == null ? [] : [{ url: "https://api.pruna.ai/v1/files/a", durationSec: a }];
+      return estimateCost(currentModel, {}, 1);
+    };
+    return { shorter: at(30, 12.2), capped: at(90, 75), tiny: at(0.4, 5), unmeasured: at(10, null) };
+  });
+  check("lipsync bills the shorter clip, rounded up", near(lipsync.shorter, 13 * 0.025), String(lipsync.shorter));
+  check("up to 60 s", near(lipsync.capped, 60 * 0.025), String(lipsync.capped));
+  check("and at least 1 s", near(lipsync.tiny, 0.025), String(lipsync.tiny));
+  check("with no estimate until both clips are measured", lipsync.unmeasured === null, String(lipsync.unmeasured));
+
+  await page.selectOption("#model-select", "p-image-ideogram");
+  const ideogram = await page.evaluate(() => ({
+    shown: estimateCost(currentModel, buildInput().input, 1),
+    omitted: estimateCost(currentModel, {}, 1),
+    veryHigh: estimateCost(currentModel, { thinking: "very high", image_size: "2K" }, 1),
+  }));
+  check("Ideogram prices the medium 2K it shows and sends", near(ideogram.shown, 0.02), String(ideogram.shown));
+  check("and a value left out at Pruna's default, high at 1K", near(ideogram.omitted, 0.015), String(ideogram.omitted));
+  check("and very high thinking", near(ideogram.veryHigh, 0.066), String(ideogram.veryHigh));
 
   await page.close();
   await context.close();

@@ -707,6 +707,12 @@ function priceBlurb(model) {
   if (p.type === "per_second_flat") {
     return `List price: ${fmtUsd(p.usd)} per second of output video, at any resolution.`;
   }
+  if (p.type === "per_second_shorter") {
+    return (
+      `List price: ${fmtUsd(p.usd)} per second of output video, at any resolution. ` +
+      `The result is as long as the shorter of your video and speech, up to ${p.maxSeconds} s.`
+    );
+  }
   if (p.type === "per_second_res") {
     const rates = Object.values(p.usd);
     const length = p.from === "audio"
@@ -750,7 +756,7 @@ function priceBlurb(model) {
     return `List price: ${fmtUsd(lo)}–${fmtUsd(hi)} per image, by target size (1–128 MP).`;
   }
   if (p.type === "thinking_size_tiered") {
-    return `List price: ${fmtUsd(p.usd["very low"]["1K"])}–${fmtUsd(p.usd.high["2K"])} per image, by thinking effort and resolution.`;
+    return `List price: ${fmtUsd(p.usd["very low"]["1K"])}–${fmtUsd(p.usd["very high"]["2K"])} per image, by thinking effort and resolution.`;
   }
   if (p.type === "res_quality_tiered") {
     return (
@@ -1669,9 +1675,11 @@ function buildInput() {
     // and not counted as missing even when it is required in its own mode.
     if (!fieldVisible(f)) continue;
     // Not on the form: its default goes out wherever the provider's own
-    // differs (Turbo off where it would default on, the filter off).
+    // differs (Turbo off where it would default on), and on every request for
+    // the moderation filters, so a default changed on Pruna's side cannot turn
+    // one back on.
     if (f.hidden) {
-      if (f.default !== apiDefaultOf(f)) input[f.name] = f.default;
+      if (f.alwaysSend || f.default !== apiDefaultOf(f)) input[f.name] = f.default;
       continue;
     }
     const v = readControlValue(f, form);
@@ -1863,6 +1871,48 @@ function providerErrorText(data, status, fallback) {
   const seen = [];
   for (const p of parts) if (!seen.some((s) => s.includes(p))) seen.push(p.trim());
   return seen.join(" — ").replace(/\s*\n\s*-\s*/g, " ").replace(/\s+/g, " ");
+}
+
+// What a failed run says, and whether it is worth sending again. Pruna's
+// failure body is the same from the status check and from a create that
+// fails outright: {status, message, error, moderation, status_code}. From its
+// quickstart, read 2026-12-08:
+// - `moderation` is set only when content moderation blocked the request:
+//   {blocked, phase, categories, reason, can_disable, message}. can_disable
+//   false means an always-enforced category (CSAM, non-consensual intimate
+//   imagery) that no setting lifts.
+// - `status_code` is the HTTP status the same failure gets with Try-Sync: 422
+//   a block (by moderation, or by the model's own safety check, which has
+//   moderation null), 400 the input (sending it again fails again), 503
+//   moderation unavailable (safe to send again after a short wait), 500
+//   anything else, 499 canceled. The status check itself answers 200.
+// Bodies with neither key — every other provider, and Pruna's own validation
+// refusals ({message}) — read as providerErrorText always has.
+function failureText(data, http, fallback) {
+  const said = providerErrorText(data, http, fallback);
+  if (!data || typeof data !== "object") return { text: said, retry: false };
+  const ended = data.status === "failed" || data.status === "canceled";
+  const code = Number(data.status_code) || (ended && http >= 400 ? http : null);
+  const mod = data.moderation && typeof data.moderation === "object" ? data.moderation : null;
+  if (mod && mod.blocked !== false) {
+    const cats = Array.isArray(mod.categories) && mod.categories.length ? ` (${mod.categories.join(", ")})` : "";
+    const where = mod.phase === "output" ? ", checking the result" : mod.phase === "input" ? ", checking the prompt and inputs" : "";
+    const words = typeof mod.message === "string" && mod.message.trim() ? mod.message.trim() : said;
+    const fixed = mod.can_disable === false ? " That category is always enforced, so no setting lifts it." : "";
+    return { text: `Blocked by Pruna's content moderation${cats}${where}.${fixed} Pruna said: ${words}`, retry: false };
+  }
+  if (code === 422) return { text: `Blocked by the model's own safety check. Pruna said: ${said}`, retry: false };
+  if (code === 503) return { text: `Pruna's content moderation was unavailable, so nothing ran. Pruna said: ${said}`, retry: true };
+  if (code === 499 || data.status === "canceled") return { text: `Canceled on Pruna's side. Pruna said: ${said}`, retry: false };
+  if (code === 400) return { text: `Pruna refused the input. Pruna said: ${said}`, retry: false };
+  return { text: said, retry: false };
+}
+
+function failureError(data, http, fallback) {
+  const f = failureText(data, http, fallback);
+  const err = new Error(f.text);
+  err.retry = f.retry;
+  return err;
 }
 
 // Try-Sync used to be requested for every image model except the two known to
@@ -2267,6 +2317,10 @@ const RECONNECT_BACKOFF_MS = [2500, 5000, 10000, 20000, 30000];
 // {"message":"Internal Server Error","status":"succeeded"} ten seconds into a
 // video: its status check failing, which says nothing certain about the job.
 const EMPTY_FINISH_RECHECKS = 3;
+// Waits before sending a run again after Pruna's content moderation was
+// unavailable (status_code 503). Nothing ran, and Pruna documents the request
+// as safe to retry after a short wait; past these, the failure is reported.
+const MODERATION_RETRY_MS = [5000, 15000];
 const FORGOTTEN = "__forgotten__";
 const FINISHED_KEEP = 10;
 
@@ -2464,18 +2518,33 @@ async function runJob(job) {
   try {
     let urls = null;
     let actualUsd = null;
-    if (!job.id) {
-      // A synchronous model is generating from the first moment: Workers AI and
-      // xAI's image endpoints run the whole thing inside one request.
-      ticker.set(isSynchronous(job.model) ? "generating" : "submitting");
-      urls = await submitJob(job);
-      if (job.forgotten) throw new Error(FORGOTTEN);
-      if (!urls) ticker.set("processing");
-    }
-    if (!urls) {
-      const r = await pollJob(job, (state) => ticker.set(state));
-      urls = r.urls;
-      actualUsd = r.actualUsd;
+    for (let resent = 0; ; resent++) {
+      try {
+        if (!job.id) {
+          // A synchronous model is generating from the first moment: Workers AI and
+          // xAI's image endpoints run the whole thing inside one request.
+          ticker.set(isSynchronous(job.model) ? "generating" : "submitting");
+          urls = await submitJob(job, { resend: resent > 0 });
+          if (job.forgotten) throw new Error(FORGOTTEN);
+          if (!urls) ticker.set("processing");
+        }
+        if (!urls) {
+          const r = await pollJob(job, (state) => ticker.set(state));
+          urls = r.urls;
+          actualUsd = r.actualUsd;
+        }
+        break;
+      } catch (err) {
+        // Only a failure Pruna marks retryable — its moderation was down, so
+        // nothing ran — is sent again. A reattached job has no input kept to
+        // send, and a forgotten one is not wanted.
+        if (!err.retry || resent >= MODERATION_RETRY_MS.length || !job.input || job.forgotten) throw err;
+        const wait = MODERATION_RETRY_MS[resent];
+        job.id = null;
+        ticker.set(`content moderation unavailable, sending again in ${Math.round(wait / 1000)}s`);
+        await jobSleep(job, wait);
+        if (job.forgotten) throw new Error(FORGOTTEN);
+      }
     }
     ticker.stop();
     if (!urls.length) throw noOutputError({});
@@ -2521,10 +2590,12 @@ async function runJob(job) {
 }
 
 // Asks the provider for the job. Resolves with the finished URLs for a model
-// that answers in one request, or with null once a job id is recorded.
-async function submitJob(job) {
+// that answers in one request, or with null once a job id is recorded. A
+// resend leaves the Generate button alone: it was released by the first send,
+// and another run may be submitting by now.
+async function submitJob(job, { resend = false } = {}) {
   const timer = job.timer;
-  let released = false;
+  let released = resend;
   const release = () => {
     if (released) return;
     released = true;
@@ -2547,7 +2618,7 @@ async function submitJob(job) {
     timer.rec.request = clipForLog({ model: job.modelId, input: job.input });
     timer.rec.submitResponse = clipForLog(data);
     timer.checkpoint();
-    if (!res.ok) throw new Error(providerErrorText(data, res.status));
+    if (!res.ok) throw failureError(data, res.status);
 
     // Workers AI returns finished images inline as data URIs (no job to poll).
     if (Array.isArray(data.images) && data.images.length) return data.images;
@@ -2556,8 +2627,8 @@ async function submitJob(job) {
       if (!urls.length) throw noOutputError(data);
       return urls;
     }
-    if (data.status === "failed" || data.status === "error") {
-      throw new Error(providerErrorText(data, res.status, "Generation failed."));
+    if (data.status === "failed" || data.status === "error" || data.status === "canceled") {
+      throw failureError(data, res.status, "Generation failed.");
     }
     let id = data.id;
     if (!id && data.get_url) {
@@ -2658,7 +2729,7 @@ async function pollJob(job, onState) {
     // asking again.
     if (!got.res.ok) {
       dropJobRecord(job.id);
-      throw new Error(providerErrorText(s, http));
+      throw failureError(s, http);
     }
     if (s.status === "succeeded") {
       // xAI reports the job's real dollar cost — prefer that over any estimate.
@@ -2685,10 +2756,12 @@ async function pollJob(job, onState) {
     // report no `status` at all. An in-progress body is {message:"Generation in
     // progress", status:"processing"} with no `error` key, so treating a
     // populated `error` as terminal cannot misfire on a job still running.
+    // The status check itself answers 200 for a finished job; the outcome is
+    // in the body, `status_code` included (see failureText).
     const errText = typeof s.error === "string" ? s.error.trim() : "";
     if (s.status === "failed" || s.status === "error" || s.status === "canceled" || errText) {
       dropJobRecord(job.id);
-      throw new Error(providerErrorText(s, http, "Generation failed."));
+      throw failureError(s, http, "Generation failed.");
     }
     onState(s.status || "processing");
     await jobSleep(job, job.kind === "image" ? IMAGE_POLL_MS : age > SLOW_AFTER_MS ? SLOW_POLL_MS : POLL_MS);
@@ -8110,13 +8183,14 @@ function estimateNeurons(model, input) {
   return null;
 }
 
-// Optional fields only appear in `input` when their override toggle is on, so
-// reading input.foo alone tells you nothing about what will actually be sent
-// — it's just as often "the user left this at Pruna's default". This looks up
-// that default so the estimate reflects what Generate will actually do.
+// A field is left out of `input` when its value is what the provider does on
+// its own, so a missing input.foo means the provider's default — `apiDefault`
+// where the catalogue gives one (Ideogram's thinking defaults to high, though
+// medium is shown and sent), the shown default otherwise. This looks it up so
+// the estimate reflects what the run will actually do.
 function fieldDefault(model, name) {
   const f = model.fields.find((x) => x.name === name);
-  return f ? f.default : undefined;
+  return f ? apiDefaultOf(f) : undefined;
 }
 
 // How many seconds of video a run will bill for. An attached audio track wins:
@@ -8213,6 +8287,12 @@ function estimateCost(model, input, outputCount) {
       (Array.isArray(input.image) ? input.image.length : 0) + (input.first_frame_image ? 1 : 0) + (input.last_frame_image ? 1 : 0);
     return out * secs + images * p.refImageUsd[mode] + Math.min(sum(videos), 15) * vidRate + sum(audios) * p.refAudioUsd[mode];
   }
+  if (p.type === "per_second_shorter") {
+    const video = (uploads.video || [])[0];
+    const audio = (uploads.audio || [])[0];
+    if (!video || !video.durationSec || !audio || !audio.durationSec) return null;
+    return Math.max(1, Math.ceil(Math.min(video.durationSec, audio.durationSec, p.maxSeconds))) * p.usd;
+  }
   if (p.type === "upscale_video") {
     const target = input.target ?? fieldDefault(model, "target");
     const src = (uploads.video || [])[0];
@@ -8256,9 +8336,9 @@ function estimateCost(model, input, outputCount) {
     // image_size is documented as ignored for a custom aspect ratio, so the
     // rate can't be pinned down in that case.
     if (input.aspect_ratio === "custom") return null;
-    const thinking = p.usd[input.thinking || "medium"];
+    const thinking = p.usd[input.thinking ?? fieldDefault(model, "thinking")];
     if (!thinking) return null;
-    const rate = thinking[input.image_size || "2K"];
+    const rate = thinking[input.image_size ?? fieldDefault(model, "image_size")];
     return rate == null ? null : rate;
   }
   if (p.type === "res_quality_tiered") {

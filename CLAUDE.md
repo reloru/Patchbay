@@ -45,7 +45,21 @@ check the change is in it.
   provider uses another.
 - Turbo switches and content-moderation filters are `hidden` and sent off.
   `moderationFilter()` covers the `disable_*` parameters, `safetyFilterOff()`
-  the `enable_safety_filter` ones.
+  the `enable_safety_filter` ones, `COPYRIGHT_FILTER_OFF` the
+  `enable_copyright_filter` one. Filters carry `alwaysSend`, so they go out on
+  every request even where off is Pruna's default. Give a model exactly the
+  filter names its spec entry and model page document: `disable_safety_checker`
+  and `enable_copyright_filter` pass validation on every model, documented or
+  not, so a passing probe does not show a name does anything.
+  `DOCUMENTED_FILTERS` in `test/worker.test.mjs` pins the list.
+- Pruna failure bodies carry `moderation` (set only on a moderation block) and
+  `status_code` (422 block, 400 input, 503 moderation unavailable, 500 other,
+  499 canceled). `failureText()` in `public/app.js` reads them; only a 503 is
+  sent again.
+- The app password is in the session environment as `PATCHBAY_PW`, for the
+  probes below (header `x-app-password`). `wrangler versions upload
+  --preview-alias <name>` gives a preview URL running new code with the live
+  secrets, for probing a model the deployed Worker does not list yet.
 - Check parameter changes against the live API without running anything: send
   the value under test plus an unknown key such as `zz_probe` through
   `/api/generate`. Pruna validates properties in schema order and unknown keys
