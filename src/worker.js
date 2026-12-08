@@ -1259,7 +1259,7 @@ async function handleJudge(request, env) {
     return json({ error: "Pruna returned a non-JSON response." }, 502);
   }
   if (!res.ok) {
-    return json({ error: "Pruna: " + (data.message || data.error || `HTTP ${res.status}`) }, res.status);
+    return json({ error: "Pruna: " + (prunaReason(data) || `HTTP ${res.status}`) }, res.status);
   }
 
   // Try-Sync usually finishes in about a second, but it is best-effort: a
@@ -1271,7 +1271,7 @@ async function handleJudge(request, env) {
   }
 
   if (data.status === "failed" || data.status === "error" || data.status === "canceled") {
-    return json({ error: data.message || data.error || "Scoring failed." }, 502);
+    return json({ error: prunaReason(data) || "Scoring failed." }, 502);
   }
   if (data.status !== "succeeded") {
     return json({ error: "Scoring did not finish in time. Try again." }, 504);
@@ -1283,6 +1283,21 @@ async function handleJudge(request, env) {
   // list, a single image is its own score object.
   const scores = Array.isArray(payload.results) ? payload.results : [payload];
   return json({ scores, raw: payload, count: images.length });
+}
+
+// Why a Pruna prediction the Worker waited on failed. `error` carries the
+// reason and `message` often only "Prediction failed", so `error` is read
+// first; a validation refusal says it under `message`. A content-moderation
+// block adds its categories (Pruna's quickstart, read 2026-12-08: `moderation`
+// is set only on such a block).
+function prunaReason(d) {
+  if (!d || typeof d !== "object") return "";
+  const said = d.error || d.message || d.detail || d.title || "";
+  const m = d.moderation;
+  if (m && typeof m === "object" && Array.isArray(m.categories) && m.categories.length) {
+    return `Blocked by Pruna's content moderation (${m.categories.join(", ")}). ${m.message || said}`.trim();
+  }
+  return said;
 }
 
 const JUDGE_POLL_MS = 1500;
@@ -1360,9 +1375,7 @@ async function runWatermark(tool, url, env) {
   } catch {
     return json({ error: "Pruna returned a non-JSON response." }, 502);
   }
-  // `error` carries the reason and `message` only "Prediction failed", so the
-  // reason is read first; a validation refusal says it under `message`.
-  const reason = (d) => d.error || d.message || d.detail || d.title;
+  const reason = prunaReason;
   if (!res.ok) return json({ error: "Pruna: " + (reason(data) || `HTTP ${res.status}`) }, res.status);
 
   if (data.status !== "succeeded" && data.id) {

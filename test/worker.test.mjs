@@ -846,6 +846,44 @@ test("a failed watermark check reports Pruna's reason, not just 'Prediction fail
   );
 });
 
+// Pruna's documented block (quickstart, read 2026-12-08): the reason is under
+// `error` and the categories under `moderation`; `message` is only
+// "Prediction failed".
+const BLOCK = {
+  status: "failed",
+  message: "Prediction failed",
+  error: "Prediction failed: Content moderation: Blocked by the safety filter (violence).",
+  status_code: 422,
+  moderation: { blocked: true, phase: "input", categories: ["violence"], can_disable: true, message: "Blocked by the safety filter (violence)." },
+};
+
+test("a blocked watermark check names the block's categories", async () => {
+  await withProvider(
+    () => new Response(JSON.stringify(BLOCK), { status: 201 }),
+    async () => {
+      const res = await watermarkCall("https://api.pruna.ai/v1/files/abc");
+      assert.equal(res.status, 502);
+      assert.equal((await res.json()).error, "Blocked by Pruna's content moderation (violence). Blocked by the safety filter (violence).");
+    }
+  );
+});
+
+test("a Judge run blocked at create reports the block, not 'Prediction failed'", async () => {
+  await withProvider(
+    () => new Response(JSON.stringify(BLOCK), { status: 422 }),
+    async () => {
+      const res = await call("/api/judge", {
+        password: PASSWORD,
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "a cat", images: ["https://api.pruna.ai/v1/files/abc"] }),
+      }, { ...env, POLL_MS: 0 });
+      assert.equal(res.status, 422);
+      assert.match((await res.json()).error, /^Pruna: Blocked by Pruna's content moderation \(violence\)/);
+    }
+  );
+});
+
 test("the watermark check refuses a file that is not on Pruna", async () => {
   const res = await watermarkCall("https://example.com/a.jpg");
   assert.equal(res.status, 400);
