@@ -3090,11 +3090,44 @@ console.log(`engine: ${ENGINE_NAME} ${browser.version()}`);
 
   await page.selectOption("#model-select", "p-video-upscale");
   const upscale = await page.evaluate(() => {
-    uploads.video = [{ url: "https://api.pruna.ai/v1/files/v", durationSec: 10.2 }];
-    return { std: estimateCost(currentModel, { target: "4k" }, 1), high: estimateCost(currentModel, { target: "4k", fps: 60 }, 1) };
+    const at = (target, pixels, fps) => {
+      uploads.video = [{ url: "https://api.pruna.ai/v1/files/v", durationSec: 10.2, pixels }];
+      return estimateCost(currentModel, fps ? { target, fps } : { target }, 1);
+    };
+    return {
+      std: at("4k"),
+      high: at("4k", null, 60),
+      smaller: at("1080p", 1280 * 720),
+      same: at("1080p", 1920 * 1080),
+      padded: at("1080p", 1920 * 1088),
+      portrait: at("720p", 1080 * 1920),
+      qhd: at("1080p", 2560 * 1440),
+      uhd60: at("720p", 3840 * 2160, 60),
+      between: at("720p", 1600 * 900),
+      past4k: at("2k", 7680 * 4320),
+    };
   });
-  check("upscale bills whole seconds at the target's rate", Math.abs(upscale.std - 11 * 0.08) < 1e-9, String(upscale.std));
-  check("and twice that above 30 fps", Math.abs(upscale.high - 11 * 0.16) < 1e-9, String(upscale.high));
+  // A real half-second 32×64 VP8 clip (ffmpeg's lavfi color source), so the
+  // probe has a size to read; both engines decode WebM metadata.
+  const TALL_WEBM =
+    "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJbEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEeTbuMU6uEHFO7a1OsggJF7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiEB/QAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYiLJHCTXlK7b5yBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAX14QDgibCBILqBQJqBAhJUw2f8c3OgY8CAZ8iaRaOHRU5DT0RFUkSHjUxhdmY2MC4xNi4xMDBzc9ZjwItjxYiLJHCTXlK7b2fIoUWjh0VOQ09ERVJEh5RMYXZjNjAuMzEuMTAyIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDAuNTAwMDAwMDAwAB9DtnVAoOeBAKO/gQAAgBADAJ0BKiAAQAAARwiFhYiFhIgCAgJ1qgP4AgdQgzRxhoD+/00S//xYV/FhX8WFf/FhX/z8zu3F/OYAo5WBAGQAsQEAARAQABgAGFgv9AAIlACjlYEAyACxAQABEBAAGAAYWC/0AAiUAKOVgQEsALEBAAEQEAAYABhYL/QACJQAo5WBAZAAsQEAARAQABgAGFgv9AAIlAAcU7trkbuPs4EAt4r3gQHxggGf8IED";
+  const probed = await page.evaluate((b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    return probeMediaMeta(new File([bytes], "tall.webm", { type: "video/webm" }));
+  }, TALL_WEBM);
+  check("the probe reads a clip's pixel area as well as its length", probed && probed.pixels === 32 * 64 && probed.durationSec > 0, JSON.stringify(probed));
+
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  check("upscale bills whole seconds at the target's rate", near(upscale.std, 11 * 0.08), String(upscale.std));
+  check("and twice that above 30 fps", near(upscale.high, 11 * 0.16), String(upscale.high));
+  check("a source smaller than the target bills at the target", near(upscale.smaller, 11 * 0.02), String(upscale.smaller));
+  check("a source the target's size bills at the target", near(upscale.same, 11 * 0.02), String(upscale.same));
+  check("an encoder-padded 1920×1088 still counts as 1080p", near(upscale.padded, 11 * 0.02), String(upscale.padded));
+  check("a portrait 1080×1920 bills as 1080p by pixel area", near(upscale.portrait, 11 * 0.02), String(upscale.portrait));
+  check("a 1440p source above a 1080p target bills at 2k", near(upscale.qhd, 11 * 0.04), String(upscale.qhd));
+  check("a 4K source asked for 720p bills at 4k, doubled above 30 fps", near(upscale.uhd60, 11 * 0.16), String(upscale.uhd60));
+  check("a size between two presets bills at the higher", near(upscale.between, 11 * 0.02), String(upscale.between));
+  check("past 4k bills as 4k", near(upscale.past4k, 11 * 0.08), String(upscale.past4k));
 
   await page.close();
   await context.close();

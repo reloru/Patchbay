@@ -1399,7 +1399,9 @@ export const MODELS = [
         type: "image",
         accept: "video/*",
         required: true,
-        help: "Up to 512 MiB. Longest clip by target: 2,400 frames at 720p, 1,200 at 1080p, 600 at 2k, 300 at 4k.",
+        help:
+          "Up to 512 MiB. Longest clip by target: 2,400 frames at 720p, 1,200 at 1080p, 600 at 2k, 300 at 4k. " +
+          "Above 30 fps only 30 a second count, so 4k takes 10 s at 30–60 fps.",
       },
       {
         name: "target",
@@ -1424,6 +1426,9 @@ export const MODELS = [
         help: "Above 30 the price doubles. A higher rate than the source is interpolated.",
       },
       { name: "turbo", label: "Turbo", type: "bool", default: false, hidden: true },
+      // enable_safety_filter and enable_copyright_filter both default off (spec
+      // 0.6.0 and the model page, read 2026-12-08), so neither is listed and
+      // nothing is sent for them.
     ],
   },
   {
@@ -1826,10 +1831,18 @@ const PRICING = {
     refImageUsd: { cost: 0.005, speed: 0.01 },
     refAudioUsd: { cost: 0.0015, speed: 0.0025 },
   },
-  // Per second of the returned video, rounded up, by target; double above
-  // 30 fps. A source above 30 fps keeps its rate when fps is left empty, and
-  // the browser cannot read a clip's frame rate, so that case is priced at
-  // the lower rate and the blurb says so.
+  // Per second of the returned video, rounded up, by the tier of its size;
+  // double above 30 fps. The upscaler never shrinks, so a source larger than
+  // the target comes back at its own size and bills "a larger tier when the
+  // video comes back larger … above 4k bills as 4k" (model page, read
+  // 2026-12-08). `px` is each preset's pixel area, against which the browser
+  // sets the source's width × height. Pruna gives no size for 2k, so
+  // 2560×1440 is assumed, and it does not say how a size between two presets
+  // bills: the higher one is used, the plain reading of "a larger tier".
+  // A source above 30 fps keeps its rate when fps is left empty, and the
+  // browser cannot read a clip's frame rate, so that case is priced at the
+  // lower rate and the blurb says so. Turbo is sent off, so its rates (about
+  // a third of these) are not listed.
   "p-video-upscale": {
     type: "upscale_video",
     usd: {
@@ -1838,6 +1851,7 @@ const PRICING = {
       "2k": { std: 0.04, high: 0.08 },
       "4k": { std: 0.08, high: 0.16 },
     },
+    px: { "720p": 1280 * 720, "1080p": 1920 * 1080, "2k": 2560 * 1440, "4k": 3840 * 2160 },
   },
   // One rate at every resolution — the model exposes no resolution setting.
   "p-video-infiniteworlds": { type: "per_second_flat", usd: 0.01 },

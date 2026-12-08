@@ -524,9 +524,13 @@ prompt box, and with a typed script there is no length to price until the run
 reports one. `p-video-2-pro-replace` swaps the person in a 1–120 s video for one
 or two people from pictures; it is the one model documented with its filter on
 by default, so off is sent. `p-video-upscale` takes a video to 720p, 1080p, 2k
-or 4k, billed per second of the result and double above 30 fps; the browser
-cannot read a clip's frame rate, so a source above 30 fps with the rate left
-empty is estimated at the lower rate.
+or 4k, billed per second of the result and double above 30 fps. It never
+shrinks a clip, so a source already larger than the target comes back at its
+own size and bills at that size's tier; the estimate reads the clip's width and
+height for this, assuming 2k means 2560×1440 and that a size between two tiers
+bills at the higher one, neither of which Pruna states. The browser cannot read
+a clip's frame rate, so a source above 30 fps with the rate left empty is
+estimated at the lower rate.
 
 `p-image-rmbg` returns a transparent PNG and takes exactly one input, the image
 — no options at all. `p-image-edit-text-aware` routes to whichever edit model
