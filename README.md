@@ -685,7 +685,7 @@ that 1.0 does not and accepts preset voices, but costs more per second.
 
 ## Deployment
 
-Requires Node 18+ and a Cloudflare account.
+Requires Node 22.19+ (wrangler 4.173's floor) and a Cloudflare account.
 
 ```bash
 npm install

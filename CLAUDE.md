@@ -21,8 +21,8 @@ or lint step.
 
 ## Deploy
 
-Manual, from the repo root, with `CLOUDFLARE_API_TOKEN` and
-`CLOUDFLARE_ACCOUNT_ID` set:
+Manual, from the repo root, on Node 22.19+ (wrangler's floor), with
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set:
 
 ```
 npm run deploy        # wrangler deploy
